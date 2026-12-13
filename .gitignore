@@ -1,0 +1,25 @@
+# Databases and backups
+*.db
+*.sqlite
+*.sqlite3
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Secrets
+.env
+.streamlit/secrets.toml
+
+# Editor files
+.vscode/
+
+# System files
+.DS_Store
+Thumbs.db
+# Archived experiments
+netguard_dashboard_old.py.py
