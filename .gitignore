@@ -1,25 +1,55 @@
-# Databases and backups
+# ==========================================
+# NETGUARD - Git Ignore Configuration
+# ==========================================
+
+# Database files and backups
 *.db
 *.sqlite
 *.sqlite3
 
-# Python cache
+# Python cache files
 __pycache__/
 *.py[cod]
+*$py.class
 
 # Virtual environments
 .venv/
 venv/
+ENV/
 
-# Secrets
+# Secrets and environment variables
 .env
+.env.*
+!.env.example
 .streamlit/secrets.toml
 
-# Editor files
-.vscode/
+# Local backups
+cloud_app_backup.py
+debug_secrets.py
+*.bak
+*.tmp
 
-# System files
+# Editor and IDE files
+.vscode/
+.idea/
+
+# Operating system files
 .DS_Store
 Thumbs.db
+desktop.ini
+
 # Archived experiments
 netguard_dashboard_old.py.py
+
+# Build and distribution files
+build/
+dist/
+*.egg-info/
+
+# Test and coverage cache
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Log files
+*.log
