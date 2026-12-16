@@ -1,119 +1,121 @@
-"""
-NETGUARD Desktop Agent — initial enrollment client.
-This first version securely enrolls this Windows device with NETGUARD Cloud.
-It does not yet upload scans or security telemetry.
-"""
-import json
-import os
-import platform
-import socket
-import sys
-import urllib.error
-import urllib.request
+"""NETGUARD Desktop Agent: enrollment and 60-second cloud heartbeat."""
+import json, os, platform, socket, sys, time, urllib.error, urllib.request
 from pathlib import Path
-
 import keyring
 
-SERVICE_NAME = "NETGUARD"
-ENROLLMENT_URL = (
-    "https://xrkeqhlwjrkuytqhzvxd.supabase.co/"
-    "functions/v1/netguard-device-enrollment-index-ts"
-)
+SERVICE = "NETGUARD"
+BASE = "https://xrkeqhlwjrkuytqhzvxd.supabase.co/functions/v1/"
+ENROLL_URL = BASE + "netguard-device-enrollment-index-ts"
+HEARTBEAT_URL = BASE + "netguard-agent-heartbeat"
+INTERVAL = 60
 
-
-def load_publishable_key() -> str:
+def load_key():
     key = os.environ.get("NETGUARD_SUPABASE_PUBLISHABLE_KEY")
     if key:
         return key.strip()
-
     try:
         import tomllib
-
-        secrets_file = Path(__file__).resolve().parent / ".streamlit" / "secrets.toml"
-        if secrets_file.exists():
-            with secrets_file.open("rb") as file:
-                secrets = tomllib.load(file)
-            key = secrets.get("SUPABASE_PUBLISHABLE_KEY")
-            if not key and isinstance(secrets.get("supabase"), dict):
-                key = secrets["supabase"].get("SUPABASE_PUBLISHABLE_KEY")
+        p = Path(__file__).resolve().parent / ".streamlit" / "secrets.toml"
+        if p.exists():
+            with p.open("rb") as f:
+                s = tomllib.load(f)
+            key = s.get("SUPABASE_PUBLISHABLE_KEY")
+            if not key and isinstance(s.get("supabase"), dict):
+                key = s["supabase"].get("SUPABASE_PUBLISHABLE_KEY")
             if key:
                 return str(key).strip()
     except Exception:
         pass
+    raise RuntimeError("Supabase publishable key not found in local secrets or environment.")
 
-    raise RuntimeError(
-        "Supabase publishable key not found. Check .streamlit/secrets.toml "
-        "or set NETGUARD_SUPABASE_PUBLISHABLE_KEY."
+def post(url, payload, headers, timeout=20):
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", **headers}, method="POST"
     )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
 
+def credentials():
+    aid = keyring.get_password(SERVICE, "registered_agent_id")
+    return aid, keyring.get_password(SERVICE, aid) if aid else None
 
-def enroll_device() -> None:
-    print("\nNETGUARD — Device Enrollment")
-    print("----------------------------")
-    publishable_key = load_publishable_key()
-    enrollment_code = input("Enter the fresh enrollment code from your dashboard: ").strip()
-
-    if not enrollment_code:
-        print("No enrollment code entered. Nothing was sent.")
-        return
-
+def enroll(pubkey):
+    code = input("Enter a fresh enrollment code from your dashboard: ").strip()
+    if not code:
+        print("No code entered.")
+        return False
     payload = {
-        "enrollment_code": enrollment_code,
+        "enrollment_code": code,
         "agent_name": "NETGUARD Desktop Agent",
         "hostname": socket.gethostname(),
         "operating_system": f"{platform.system()} {platform.release()}",
     }
-    request = urllib.request.Request(
-        ENROLLMENT_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "apikey": publishable_key},
-        method="POST",
-    )
-
     try:
-        with urllib.request.urlopen(request, timeout=25) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
+        result = post(ENROLL_URL, payload, {"apikey": pubkey})
+    except urllib.error.HTTPError as e:
         try:
-            details = json.loads(error.read().decode("utf-8"))
-            message = details.get("error", "Enrollment request was rejected.")
+            msg = json.loads(e.read().decode()).get("error", "Request rejected.")
         except Exception:
-            message = "Enrollment request was rejected."
-        print(f"\nEnrollment failed: {message} (HTTP {error.code})")
-        return
+            msg = "Request rejected."
+        print(f"Enrollment failed: {msg} (HTTP {e.code})")
+        return False
     except urllib.error.URLError:
-        print("\nCould not reach NETGUARD Cloud. Check your internet connection.")
-        return
-
+        print("Could not reach NETGUARD Cloud.")
+        return False
     if not result.get("success"):
-        print(f"\nEnrollment failed: {result.get('error', 'Unknown error')}")
-        return
-
-    agent_id = str(result["agent_id"])
-    agent_token = str(result["agent_token"])
+        print("Enrollment failed:", result.get("error", "Unknown error"))
+        return False
+    aid, token = str(result["agent_id"]), str(result["agent_token"])
     try:
-        keyring.set_password(SERVICE_NAME, agent_id, agent_token)
-        keyring.set_password(SERVICE_NAME, "registered_agent_id", agent_id)
-    except Exception as error:
-        print(
-            "\nCloud enrollment succeeded, but Windows Credential Manager "
-            f"could not store the token ({type(error).__name__})."
+        keyring.set_password(SERVICE, aid, token)
+        keyring.set_password(SERVICE, "registered_agent_id", aid)
+    except Exception as e:
+        print("Cloud enrollment succeeded, but secure token storage failed:", type(e).__name__)
+        print("Do not enroll again until this is resolved.")
+        return False
+    print("Enrollment successful. Token saved in Windows Credential Manager.")
+    return True
+
+def heartbeat(aid, token, pubkey):
+    try:
+        result = post(
+            HEARTBEAT_URL, {"agent_id": aid},
+            {"apikey": pubkey, "x-agent-token": token}
         )
-        print("Do not close this window until we resolve secure token storage.")
-        return
+        if result.get("success"):
+            print(f"[{time.strftime('%H:%M:%S')}] Cloud heartbeat OK — device online.")
+            return
+        print(f"[{time.strftime('%H:%M:%S')}] Heartbeat rejected: {result}")
+    except urllib.error.HTTPError as e:
+        print(f"[{time.strftime('%H:%M:%S')}] Heartbeat HTTP error {e.code}; check function logs.")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        print(f"[{time.strftime('%H:%M:%S')}] Cloud/network unavailable; will retry.")
+    except Exception as e:
+        print(f"[{time.strftime('%H:%M:%S')}] Heartbeat error: {type(e).__name__}; will retry.")
 
-    print("\nSUCCESS — this device is enrolled with NETGUARD Cloud.")
-    print(f"Device ID: {agent_id}")
-    print("Agent token: stored in Windows Credential Manager (not displayed).")
-    print("\nThis completes enrollment. Scan/alert syncing is the next build.")
-
+def main():
+    print("\nNETGUARD Desktop Agent")
+    pubkey = load_key()
+    aid, token = credentials()
+    if not aid or not token:
+        print("No saved registration found.")
+        if not enroll(pubkey):
+            return
+        aid, token = credentials()
+    if not aid or not token:
+        raise RuntimeError("Device credentials are missing.")
+    print("Registered device:", aid)
+    print("Heartbeat every 60 seconds. Press Ctrl+C to stop.")
+    while True:
+        heartbeat(aid, token, pubkey)
+        time.sleep(INTERVAL)
 
 if __name__ == "__main__":
     try:
-        enroll_device()
+        main()
     except KeyboardInterrupt:
-        print("\nEnrollment cancelled.")
-        sys.exit(1)
-    except Exception as error:
-        print(f"\nSetup error: {error}")
+        print("\nNETGUARD agent stopped.")
+    except Exception as e:
+        print(f"Agent startup error: {type(e).__name__}: {e}")
         sys.exit(1)
